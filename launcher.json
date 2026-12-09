@@ -1,0 +1,27 @@
+{
+  "DisplayName": "千问开屏动画",
+  "Video": "media/startup.mp4",
+  "AppLaunch": "C:\\Users\\Zhi_yu Deng\\AppData\\Local\\Programs\\QianwenApp\\qianwen.exe",
+  "AppArguments": "--launch-from=qianwenboot",
+  "ProcessPathContains": "QianwenApp",
+  "ProcessNames": [
+    "qianwen"
+  ],
+  "ExcludePathContains": [
+    "\\Temp\\",
+    "\\Installer\\",
+    "\\agent_host\\",
+    "qianwen_shell",
+    "qianwen_proxy",
+    "notification_helper",
+    "qianwen_pwa_launcher"
+  ],
+  "HoldAt": 13.5,
+  "MaxWaitSeconds": 60,
+  "Volume": 1,
+  "EndFadeSeconds": 0.35,
+  "SkipFadeSeconds": 0.18,
+  "PlayerWidth": 1920,
+  "PlayerHeight": 1080,
+  "FollowClientWindow": true
+}
