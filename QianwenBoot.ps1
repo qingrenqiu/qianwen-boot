@@ -37,11 +37,19 @@ namespace QianwenBoot {
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
         [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out B r);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int size);
+        public static bool IsChatWindow(IntPtr h) {
+            var title = new StringBuilder(32);
+            GetWindowText(h, title, title.Capacity);
+            string name = title.ToString();
+            return name == "千问" || name == "Qianwen" || name == "Qwen";
+        }
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -54,30 +62,21 @@ namespace QianwenBoot {
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
         [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
         public static void HideConsole() { IntPtr h = GetConsoleWindow(); if (h != IntPtr.Zero) ShowWindow(h, 0); }
-        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
-        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
-        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-        // 置顶维持：千问冷启动时其新窗口会抢占 Z 序与前台焦点。
-        // 这里把动画窗口重新压回最顶层，并在焦点被抢走时夺回（保证画面可见、Esc 可跳过）。
-        // SWP_NOACTIVATE|NOMOVE|NOSIZE|NOSENDCHANGING = 0x10|0x2|0x1|0x400 = 0x413
-        public static void KeepTop(IntPtr h) {
-            if (h == IntPtr.Zero) return;
-            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x413);
-            BringWindowToTop(h);
-            IntPtr fg = GetForegroundWindow();
-            if (fg != h && fg != IntPtr.Zero) {
-                uint fpid;
-                uint fgt = GetWindowThreadProcessId(fg, out fpid);
-                uint cur = GetCurrentThreadId();
-                bool attached = false;
-                if (fgt != cur && fgt != 0) attached = AttachThreadInput(cur, fgt, true);
-                SetForegroundWindow(h);
-                if (attached) AttachThreadInput(cur, fgt, false);
-            }
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+        public static bool ClientEscape(IntPtr h) {
+            return h != IntPtr.Zero && GetForegroundWindow() == h && GetAsyncKeyState(0x1B) < 0;
         }
+        // 让千问自己处理 WM_SYSCOMMAND / SC_MAXIMIZE，限制跨进程等待时间。
+        public static void Maximize(IntPtr h) {
+            IntPtr result;
+            SendMessageTimeout(h, 0x0112, new IntPtr(0xF030), IntPtr.Zero, 2, 500, out result);
+        }
+        // SWP_NOACTIVATE | NOMOVE | NOSIZE | NOSENDCHANGING
+        public static void KeepTopZ(IntPtr h) { if (h != IntPtr.Zero) SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x413); }
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out B r);
         public static B WinRect(IntPtr h) { B r; if (!GetWindowRect(h, out r)) return new B(); return r; }
         public static bool Cloaked(IntPtr h) { int v; return DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0; }
+        public static bool Zoomed(IntPtr h) { return IsZoomed(h); }
         public static B ClientBounds(IntPtr h) {
             B r; P p = new P();
             if (!GetClientRect(h, out r) || !ClientToScreen(h, ref p)) return new B();
@@ -88,6 +87,7 @@ namespace QianwenBoot {
             int fw = Math.Max(1, (int)Math.Round(pw * scale)), fh = Math.Max(1, (int)Math.Round(ph * scale));
             B o; o.L = waL + (waW - fw) / 2; o.T = waT + (waH - fh) / 2; o.R = o.L + fw; o.Bo = o.T + fh; return o;
         }
+        public static B FullScreen(int l, int t, int r, int bo) { B o; o.L = l; o.T = t; o.R = r; o.Bo = bo; return o; }
         public static bool Responsive(IntPtr h) {
             IntPtr r;
             return h != IntPtr.Zero && SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 80, out r) != IntPtr.Zero;
@@ -147,7 +147,10 @@ namespace QianwenBoot {
                 foreach (string n in names) if (string.Equals(System.IO.Path.GetFileNameWithoutExtension(path), n, StringComparison.OrdinalIgnoreCase)) { nameOk = true; break; }
                 if (!nameOk) return true;
                 if (exclude != null) foreach (string s in exclude) if (!string.IsNullOrEmpty(s) && path.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-                found = h; return false;
+                // 设置、浏览器和聊天主窗口属于同一进程，不能只取 Z 序最前的窗口。
+                if (IsChatWindow(h)) { found = h; return false; }
+                if (found == IntPtr.Zero) found = h;
+                return true;
             }, IntPtr.Zero);
             return found;
         }
@@ -155,17 +158,18 @@ namespace QianwenBoot {
 }
 '@
 
-try { [QianwenBoot.N]::HideConsole() } catch {}
+if ($MyInvocation.InvocationName -ne '.') { try { [QianwenBoot.N]::HideConsole() } catch {} }
 
 $cfg = Get-Content -LiteralPath (Join-Path $Root 'launcher.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $names = @($cfg.ProcessNames)
 $exclude = @($cfg.ExcludePathContains)
 $contains = [string]$cfg.ProcessPathContains
+Add-Type -AssemblyName System.Windows.Forms
 
 function Get-Desktop { [QianwenBoot.N]::Desktop($names, $contains, $exclude) }
 function Find-App([int]$AppPid = 0, [bool]$SkipMin = $true) { [QianwenBoot.N]::FindApp($AppPid, $names, $contains, $exclude, $SkipMin) }
 
-# 等待千问窗口出现且客户区尺寸连续 0.6s 不变（跳过启动瞬间的默认/最大化尺寸），
+# 等待千问窗口出现且客户区尺寸连续 1.0s 不变（跳过启动瞬间的默认尺寸），
 # 返回稳定窗口句柄；超时或收到停止信号返回 Zero。用于冷启动"先满屏后缩窗"的消除。
 function Wait-Client([double]$Timeout, [System.Threading.EventWaitHandle]$Stop = $null) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -178,7 +182,7 @@ function Wait-Client([double]$Timeout, [System.Threading.EventWaitHandle]$Stop =
             $b = [QianwenBoot.N]::ClientBounds($c)
             if ($null -ne $b -and ($b.R - $b.L) -gt 0 -and ($b.Bo - $b.T) -gt 0) {
                 if ($c -eq $last -and $null -ne $lb -and $b.L -eq $lb.L -and $b.T -eq $lb.T -and $b.R -eq $lb.R -and $b.Bo -eq $lb.Bo) {
-                    if (($sw.Elapsed.TotalSeconds - $since) -ge 0.6) { return $c }
+                    if (($sw.Elapsed.TotalSeconds - $since) -ge 1.0) { return $c }
                     $ok = $true
                 } else { $last = $c; $lb = $b; $since = $sw.Elapsed.TotalSeconds; $ok = $true }
             }
@@ -216,13 +220,71 @@ function Activate-Client {
     } catch { Write-Log 'launcher.log' ('activate-failed: ' + $_.Exception.Message) }
 }
 
+# 记录上次可见主窗口的 Win32 最大化状态。缺失记录与明确的普通窗口要区分。
+function Read-ClientZoomed {
+    try {
+        $p = Join-Path $Root '.integration\client-state.json'
+        if (Test-Path -LiteralPath $p) {
+            $o = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($o.source -eq 'IsZoomed' -and $o.zoomed -is [bool]) { return $o.zoomed }
+            # 旧记录可能只是几何铺满，不能独立作为恢复依据。
+            if ($o.zoomed -eq $true -and $o.ts) {
+                $age = ((Get-Date) - [datetime]::ParseExact([string]$o.ts, 'yyyy-MM-dd HH:mm:ss', $null)).TotalHours
+                if ($age -ge 0 -and $age -le 6) { return $true }
+            }
+        }
+    } catch {}
+    return $null
+}
+function Write-ClientZoomed([bool]$z) {
+    try {
+        $dir = Join-Path $Root '.integration'
+        if (!(Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        @{ source = 'IsZoomed'; zoomed = $z; ts = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'client-state.json') -Encoding UTF8
+    } catch { Write-Log 'watcher.log' ('state-write-failed: ' + $_.Exception.Message) }
+}
+function Test-BoundsMatch($rect, $area) {
+    return ([Math]::Abs($rect.L - $area.Left) -le 2) -and ([Math]::Abs($rect.T - $area.Top) -le 2) -and
+           ([Math]::Abs($rect.R - $area.Right) -le 2) -and ([Math]::Abs($rect.Bo - $area.Bottom) -le 2)
+}
+# 只对冷启动稳定后的主窗口执行一次。普通窗口、无边框全屏和用户手动还原均不强制最大化。
+function Restore-ClientMaximized([IntPtr]$h, $previous) {
+    if ($script:PreviewMode -or $h -eq [IntPtr]::Zero -or $previous -eq $false -or -not [QianwenBoot.N]::IsChatWindow($h) -or
+        -not [QianwenBoot.N]::IsWindowVisible($h) -or [QianwenBoot.N]::IsIconic($h) -or [QianwenBoot.N]::Zoomed($h)) { return }
+    # WS_THICKFRAME + WS_MAXIMIZEBOX，且左右仍有普通窗口的可缩放边框。
+    if (([QianwenBoot.N]::GetWindowLong($h, -16) -band 0x50000) -ne 0x50000) { return }
+    $r = [QianwenBoot.N]::WinRect($h)
+    $b = [QianwenBoot.N]::ClientBounds($h)
+    if ($b.R -le $b.L -or $b.Bo -le $b.T -or $b.L -le $r.L -or $b.R -ge $r.R) { return }
+    $screen = [System.Windows.Forms.Screen]::FromHandle($h)
+    foreach ($area in @($screen.WorkingArea, $screen.Bounds)) {
+        if (-not (Test-BoundsMatch $r $area)) { continue }
+        # 没有历史记录时仅认千问 DPI 取整后向右、下溢出的形态，如 1921×1081。
+        if ($null -eq $previous -and ($r.R -le $area.Right -or $r.Bo -le $area.Bottom)) { continue }
+        [QianwenBoot.N]::Maximize($h)
+        Write-Log 'launcher.log' ('cold-start-maximize hwnd=' + $h + ' zoomed=' + [QianwenBoot.N]::Zoomed($h))
+        return
+    }
+}
+# 画面铺满只决定播放器尺寸，不能代替千问的 IsZoomed。
+function Test-ClientFull([IntPtr]$h) {
+    if ($h -eq [IntPtr]::Zero) { return $false }
+    if ([QianwenBoot.N]::Zoomed($h)) { return $true }
+    $screen = [System.Windows.Forms.Screen]::FromHandle($h)
+    $b = [QianwenBoot.N]::ClientBounds($h)
+    return (Test-BoundsMatch $b $screen.Bounds) -or (Test-BoundsMatch $b $screen.WorkingArea)
+}
+
 # ---------- 播放窗口（WPF） ----------
 function New-Player([IntPtr]$Attached) {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+    $previous = Read-ClientZoomed
+    Restore-ClientMaximized $Attached $previous
     $w = New-Object System.Windows.Window
     $w.Title = [string]$cfg.DisplayName
     $w.WindowStyle = 'None'; $w.ResizeMode = 'NoResize'; $w.ShowInTaskbar = $false
     $w.AllowsTransparency = $false; $w.Topmost = $true
+    $w.ShowActivated = $script:PreviewMode
     $w.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(255, 255, 255))
     $w.WindowStartupLocation = 'Manual'
     $grid = New-Object System.Windows.Controls.Grid
@@ -281,7 +343,8 @@ function New-Player([IntPtr]$Attached) {
         Closing = $false; Fading = $false; Opened = $false; Holding = $false; Ready = $false
         Target = $Attached; Attached = $Attached; Stable = [IntPtr]::Zero; StableSince = 0.0; LastProbe = -1.0
         Bounds = $null; Wall = [System.Diagnostics.Stopwatch]::StartNew(); LastTop = -1.0; FgLogged = $false
-        LastRectLog = -1.0; LastRescue = -10.0
+        LastRectLog = -1.0; LastRescue = -10.0; FullLock = $false
+        FullSince = -1.0; NonFullSince = -1.0
     }
     $script:playerWindow = $w
     $script:playerMedia = $media
@@ -299,15 +362,15 @@ function New-Player([IntPtr]$Attached) {
         if ($app -eq [IntPtr]::Zero) { $app = Find-App 0 $false }
         if ($app -ne [IntPtr]::Zero -and (-not [QianwenBoot.N]::IsWindowVisible($app) -or [QianwenBoot.N]::IsIconic($app))) { $app = [IntPtr]::Zero }
         if ($app -ne [IntPtr]::Zero) {
-            if ([QianwenBoot.N]::IsIconic($app)) { [QianwenBoot.N]::ShowWindow($app, 9) | Out-Null }
-            [QianwenBoot.N]::SetForegroundWindow($app) | Out-Null
+            $zoomed = [QianwenBoot.N]::Zoomed($app)
+            if (-not $script:PreviewMode -and [QianwenBoot.N]::IsChatWindow($app)) { Write-ClientZoomed $zoomed }
             $script:playerWindow.Close()
             if ([QianwenBoot.N]::GetForegroundWindow() -ne $app) { [QianwenBoot.N]::SetForegroundWindow($app) | Out-Null }
-            Write-Log 'launcher.log' ('handed-off reason=' + $reason)
+            Write-Log 'launcher.log' ('handed-off reason=' + $reason + ' zoomed=' + $zoomed)
         } else {
             $script:playerWindow.Close()
             Write-Log 'launcher.log' ('closed-without-window reason=' + $reason)
-            if (-not $script:PreviewMode) { Activate-Client }
+            if (-not $script:PreviewMode -and $reason -ne 'client-gone') { Activate-Client }
         }
     }
     $script:startFade = {
@@ -337,6 +400,10 @@ function New-Player([IntPtr]$Attached) {
         $src = [System.Windows.Interop.HwndSource]::FromHwnd($hwnd)
         $src.AddHook([System.Windows.Interop.HwndSourceHook]{
             param($hwnd, $msg, $wParam, $lParam, [ref]$handled)
+            if ($msg -eq 0x0021 -and -not $script:PreviewMode) { # WM_MOUSEACTIVATE: 点击跳过也不夺焦点
+                $handled.Value = $true
+                return [IntPtr]3  # MA_NOACTIVATE
+            }
             # WINDOWPOS（x64）：hwnd 0 / hwndInsertAfter 8 / x 16 / y 20 / cx 24 / cy 28 / flags 32
             if ($msg -eq 0x0046 -and -not $script:st.Closing -and $lParam -ne [IntPtr]::Zero -and $script:st.Bounds) {
                 $flags = [System.Runtime.InteropServices.Marshal]::ReadInt32($lParam, 32)
@@ -367,11 +434,12 @@ function New-Player([IntPtr]$Attached) {
             if ($script:st.Closing -or $script:st.Fading) { return }
             $t = $script:st.Target
             if ($t -ne [IntPtr]::Zero -and (-not [QianwenBoot.N]::IsWindowVisible($t) -or [QianwenBoot.N]::IsIconic($t))) { Write-Log 'launcher.log' ('client-gone hwnd=' + $t + ' visible=' + [QianwenBoot.N]::IsWindowVisible($t) + ' iconic=' + [QianwenBoot.N]::IsIconic($t)); & $script:handoff 'client-gone'; return }
+            if ([QianwenBoot.N]::ClientEscape($t)) { & $script:startFade ([double]$cfg.SkipFadeSeconds) 'skipped'; return }
             $now = $script:st.Wall.Elapsed.TotalSeconds
             $ph = (New-Object System.Windows.Interop.WindowInteropHelper($script:playerWindow)).Handle
             if ($now - $script:st.LastTop -ge 0.3) {
                 $script:st.LastTop = $now
-                [QianwenBoot.N]::KeepTop($ph) | Out-Null
+                [QianwenBoot.N]::KeepTopZ($ph)
                 if (-not $script:st.FgLogged) {
                     $script:st.FgLogged = $true
                     $fg = [QianwenBoot.N]::GetForegroundWindow()
@@ -390,8 +458,7 @@ function New-Player([IntPtr]$Attached) {
                 $off = ($wr.L -ne $bb.L -or $wr.T -ne $bb.T -or ($wr.R - $wr.L) -ne ($bb.R - $bb.L) -or ($wr.Bo - $wr.T) -ne ($bb.Bo - $bb.T))
                 if (($off -or -not $vis -or $clk) -and ($now - $script:st.LastRescue) -ge 2.0) {
                     $script:st.LastRescue = $now
-                    [QianwenBoot.N]::ShowWindow($ph, 5) | Out-Null
-                    [QianwenBoot.N]::SetWindowPos($ph, [IntPtr](-1), $bb.L, $bb.T, $bb.R - $bb.L, $bb.Bo - $bb.T, 0x40) | Out-Null
+                    [QianwenBoot.N]::SetWindowPos($ph, [IntPtr](-1), $bb.L, $bb.T, $bb.R - $bb.L, $bb.Bo - $bb.T, 0x50) | Out-Null
                     Write-Log 'launcher.log' ('rescue-applied target=' + $bb.L + ',' + $bb.T + ',' + $bb.R + ',' + $bb.Bo)
                 }
             }
@@ -406,10 +473,36 @@ function New-Player([IntPtr]$Attached) {
                     $script:st.Target = $cand
                 }
             }
-            if ($cfg.FollowClientWindow -and $script:st.Target -ne [IntPtr]::Zero) {
+            # 全屏锁定跟随客户端"稳定"状态：连续 1s 全屏才升级锁定；锁定后客户端连续 1s 非全屏则释放回跟随。
+            # 不再依据记忆或起播瞬态强行全屏，客户端是小窗口就按小窗口播。
+            if ($script:st.Target -ne [IntPtr]::Zero) {
+                if (Test-ClientFull $script:st.Target) {
+                    $script:st.NonFullSince = -1.0
+                    if ($script:st.FullSince -lt 0) { $script:st.FullSince = $now }
+                    if ($cfg.FollowClientWindow -and -not $script:st.FullLock -and ($now - $script:st.FullSince) -ge 1.0) {
+                        $sc = [System.Windows.Forms.Screen]::FromHandle($script:st.Target)
+                        $script:st.FullLock = $true
+                        $script:st.Bounds = [QianwenBoot.N]::FullScreen($sc.Bounds.Left, $sc.Bounds.Top, $sc.Bounds.Right, $sc.Bounds.Bottom)
+                        $h2 = (New-Object System.Windows.Interop.WindowInteropHelper($script:playerWindow)).Handle
+                        [QianwenBoot.N]::SetWindowPos($h2, [IntPtr](-1), $script:st.Bounds.L, $script:st.Bounds.T, $script:st.Bounds.R - $script:st.Bounds.L, $script:st.Bounds.Bo - $script:st.Bounds.T, 0x14) | Out-Null
+                        Write-Log 'launcher.log' 'fulllock-upgrade'
+                    }
+                } else {
+                    $script:st.FullSince = -1.0
+                    if ($script:st.FullLock) {
+                        if ($script:st.NonFullSince -lt 0) { $script:st.NonFullSince = $now }
+                        elseif (($now - $script:st.NonFullSince) -ge 1.0) {
+                            $script:st.FullLock = $false; $script:st.NonFullSince = -1.0
+                            Write-Log 'launcher.log' 'fulllock-release'
+                        }
+                    }
+                }
+            }
+            if ($cfg.FollowClientWindow -and -not $script:st.FullLock -and $script:st.Target -ne [IntPtr]::Zero) {
                 $nb = [QianwenBoot.N]::ClientBounds($script:st.Target)
                 $ob = $script:st.Bounds
                 if ($null -ne $nb -and ($nb.R - $nb.L) -gt 0 -and ($nb.Bo - $nb.T) -gt 0 -and ($nb.L -ne $ob.L -or $nb.T -ne $ob.T -or $nb.R -ne $ob.R -or $nb.Bo -ne $ob.Bo)) {
+                    Write-Log 'launcher.log' ('follow-change from=' + $ob.L + ',' + $ob.T + ',' + $ob.R + ',' + $ob.Bo + ' to=' + $nb.L + ',' + $nb.T + ',' + $nb.R + ',' + $nb.Bo)
                     $script:st.Bounds = $nb
                     $h = (New-Object System.Windows.Interop.WindowInteropHelper($script:playerWindow)).Handle
                     [QianwenBoot.N]::SetWindowPos($h, [IntPtr](-1), $nb.L, $nb.T, $nb.R - $nb.L, $nb.Bo - $nb.T, 0x14) | Out-Null
@@ -448,8 +541,7 @@ function New-Player([IntPtr]$Attached) {
         $script:st.Opened = $true
         Write-Log 'launcher.log' 'media-opened'
         $h = (New-Object System.Windows.Interop.WindowInteropHelper($script:playerWindow)).Handle
-        [QianwenBoot.N]::SetForegroundWindow($h) | Out-Null
-        [QianwenBoot.N]::KeepTop($h) | Out-Null
+        [QianwenBoot.N]::KeepTopZ($h) | Out-Null
     })
     $media.Add_MediaFailed({ param($s, $e) Write-Log 'launcher.log' ('media-failed: ' + $e.ErrorException.Message); & $script:handoff 'media-failed' })
     $media.Add_MediaEnded({ & $script:startFade ([double]$cfg.EndFadeSeconds) 'ended' })
@@ -468,6 +560,15 @@ function New-Player([IntPtr]$Attached) {
         $init = [QianwenBoot.N]::Centered($wa.Left, $wa.Top, $wa.Width, $wa.Height, [int]$cfg.PlayerWidth, [int]$cfg.PlayerHeight)
     }
     $script:st.Bounds = $init
+    if ($target -ne [IntPtr]::Zero) {
+        $script:st.Attached = $target; $script:st.Stable = $target; $script:st.StableSince = 0.0
+        if ($cfg.FollowClientWindow -and [QianwenBoot.N]::Zoomed($target)) {
+            $script:st.FullLock = $true
+            $script:st.Bounds = [QianwenBoot.N]::FullScreen($screen.Bounds.Left, $screen.Bounds.Top, $screen.Bounds.Right, $screen.Bounds.Bottom)
+        }
+    }
+    $cwr = if ($target -ne [IntPtr]::Zero) { [QianwenBoot.N]::WinRect($target) } else { $null }
+    Write-Log 'launcher.log' ('init-attached=' + $target + ' zoomed=' + ($target -ne [IntPtr]::Zero -and [QianwenBoot.N]::Zoomed($target)) + ' fullish=' + (Test-ClientFull $target) + ' fulllock=' + $script:st.FullLock + ' clientwin=' + $(if ($null -ne $cwr) { '' + $cwr.L + ',' + $cwr.T + ',' + $cwr.R + ',' + $cwr.Bo } else { 'none' }) + ' memory=' + $previous)
     return $w
 }
 
@@ -481,6 +582,7 @@ function Test-NewProcess($prev, $cur) {
 }
 
 # ---------- 模式分发 ----------
+if ($MyInvocation.InvocationName -eq '.') { return } # 供窗口回归测试加载函数，不启动千问
 if ($SelfTest) {
     $checks = @()
     $a = @{ 41 = [long]100 }
@@ -510,6 +612,12 @@ function Acquire-Player {
     if (-not $script:playerMutex.WaitOne(0)) { $script:playerMutex.Dispose(); $script:playerMutex = $null; return $false }
     return $true
 }
+function Test-PlayerRunning {
+    $mutex = $null
+    if (-not [System.Threading.Mutex]::TryOpenExisting('Local\QianwenBoot.Player', [ref]$mutex)) { return $false }
+    $mutex.Dispose()
+    return $true
+}
 
 if ($Preview) {
     $script:PreviewMode = $true
@@ -529,38 +637,68 @@ if ($Watch) {
     if (-not $first) { exit 0 }
     try {
         $prev = Get-Desktop
+        $lastZoomed = $null
+        $script:goneLogged = $false
+        $script:healDone = $false
         Write-Log 'watcher.log' ('watcher-started existing-desktop-processes=' + $prev.Count)
         while (-not $stop.WaitOne(650)) {
+          try {
             $cur = Get-Desktop
-            if ($cur.Count -eq 0) { $prev = $cur; continue }
+            if ($cur.Count -eq 0) {
+                if (-not $script:goneLogged -and $prev.Count -gt 0) { $script:goneLogged = $true; Write-Log 'watcher.log' 'qianwen-processes-gone' }
+                $prev = $cur; continue
+            }
+            $script:goneLogged = $false
+            # 先识别冷启动。快捷方式在启动千问之前就已持有播放互斥体，
+            # 不能用新窗口的临时状态覆盖上次退出前的记录，也不能重复播放。
             $allNew = Test-NewProcess $prev $cur
             $prev = $cur
-            if (-not $allNew) { continue }
-            $w = Wait-Client 8 $stop
-            if ($w -eq [IntPtr]::Zero) {
+            if ($allNew) {
+                $lastZoomed = $null
+                Write-Log 'watcher.log' 'cold-start-detected'
+                if (Test-PlayerRunning) { continue }
+                $w = Wait-Client 8 $stop
                 $re = Get-Desktop
-                if (-not (Test-NewProcess $prev $re)) { $prev = $re }
+                if (Test-NewProcess $prev $re) { continue }  # 等待期间再次重启，下轮重新识别
+                $prev = $re
+                if ($w -eq [IntPtr]::Zero) { continue }
+                $wp = [uint32]0
+                [QianwenBoot.N]::GetWindowThreadProcessId($w, [ref]$wp) | Out-Null
+                $wpId = [int]$wp
+                if (-not $re.ContainsKey($wpId) -or $re[$wpId] -ne [QianwenBoot.N]::ProcCreated($wpId)) { continue }
+                if (-not (Acquire-Player)) { continue }
+                try {
+                    $player = New-Player $w
+                    $player.Show() | Out-Null
+                    Write-Log 'watcher.log' ('cold-start client=' + $wpId + ' in-process player')
+                    [System.Windows.Threading.Dispatcher]::Run()
+                } catch { Write-Log 'watcher.log' ('player-show-failed: ' + $_.Exception.Message) }
+                finally { $script:playerMutex.ReleaseMutex(); $script:playerMutex.Dispose(); $script:playerMutex = $null }
                 continue
             }
-            $wp = [uint32]0
-            [QianwenBoot.N]::GetWindowThreadProcessId($w, [ref]$wp) | Out-Null
-            $wpId = [int]$wp
-            $created = [QianwenBoot.N]::ProcCreated($wpId)
-            if ($created -eq 0 -or -not $cur.ContainsKey($wpId) -or $cur[$wpId] -ne $created) { continue }
-            $re2 = Get-Desktop
-            if (-not (Test-NewProcess $prev $re2)) { $prev = $re2; continue }
-            if (-not (Acquire-Player)) { continue }
-            try {
-                $player = New-Player ([IntPtr]::Zero)
-                $player.Show() | Out-Null
-                Write-Log 'watcher.log' ('cold-start client=' + $wpId + ' in-process player')
-                [System.Windows.Threading.Dispatcher]::Run()
-                $prev = Get-Desktop
-            } catch { Write-Log 'watcher.log' ('player-show-failed: ' + $_.Exception.Message) }
-            finally { if ($script:playerMutex) { $script:playerMutex.ReleaseMutex(); $script:playerMutex.Dispose(); $script:playerMutex = $null } }
+            $aw = Find-App 0 $true
+            if ($aw -ne [IntPtr]::Zero -and [QianwenBoot.N]::IsChatWindow($aw) -and -not (Test-PlayerRunning)) {
+                $z = [QianwenBoot.N]::Zoomed($aw)
+                if ($null -eq $lastZoomed -or $z -ne $lastZoomed) {
+                    $lastZoomed = $z
+                    Write-ClientZoomed $z
+                    Write-Log 'watcher.log' ('client-zoomed=' + $z + ' hwnd=' + $aw)
+                }
+                # 自愈：入口快捷方式被千问更新/清理还原成官方目标时，重新接管并补装登录监听，
+                # 保证下次冷启动仍走启动器；本次已由官方入口拉起的冷启动由动画检测兜底。
+                if (-not $script:healDone) {
+                    $script:healDone = $true
+                    try {
+                        & (Join-Path $Root 'scripts\integrate-entrypoints2.ps1') -Action Install | Out-Null
+                        & (Join-Path $Root 'scripts\install-watcher2.ps1') -Action Install | Out-Null
+                        Write-Log 'watcher.log' 'entrypoints-self-heal'
+                    } catch { Write-Log 'watcher.log' ('self-heal-failed: ' + $_.Exception.Message) }
+                }
+            }
+          } catch { Write-Log 'watcher.log' ('watcher-loop-error: ' + $_.Exception.Message) }
         }
         Write-Log 'watcher.log' 'watcher-stopped'
-    } finally { $stop.Dispose() }
+    } catch { Write-Log 'watcher.log' ('watcher-crashed: ' + $_.Exception.Message) } finally { $stop.Dispose() }
     exit 0
 }
 

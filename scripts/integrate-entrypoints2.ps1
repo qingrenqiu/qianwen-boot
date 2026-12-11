@@ -6,7 +6,6 @@ $AppRoot=[IO.Path]::GetFullPath($AppRoot)
 $ps1=Join-Path $AppRoot 'QianwenBoot.ps1'
 $vbs=Join-Path $AppRoot 'run-hidden.vbs'
 $wscript=Join-Path $env:WINDIR 'System32\wscript.exe'
-$official=Ensure-AppLaunch
 $config=Get-Content -LiteralPath (Join-Path $AppRoot 'launcher.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $stateRoot=Join-Path $AppRoot '.integration'
 $backupRoot=Join-Path $stateRoot 'backups'
@@ -41,6 +40,7 @@ function Ensure-AppLaunch {
     Write-Output ('app-launch-detected=' + $found)
     return $found
 }
+$official=Ensure-AppLaunch
 $dirs=@(
     [Environment]::GetFolderPath('Desktop'),
     [Environment]::GetFolderPath('CommonDesktopDirectory'),
